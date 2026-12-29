@@ -1,7 +1,4 @@
-"""✍️ 블로그 스튜디오: 키워드 → 글 / 막 쓴 초안 → 사람이 쓴 듯한 글 + 사진 자동 배치 + 내 유튜브 임베드.
-입력: GitHub Issue 본문 (```json 설정``` + '## 초안' 이하 자유 텍스트 + 첨부 사진). 출력: exports/blog/<날짜>_<슬러그>/
-  wordpress.html (그대로 붙여넣기) · naver.txt (네이버 에디터용, [사진 n] 위치 표시) · meta.json (제목·설명·태그) · review.md (검수 체크리스트)
-"""
+"""블로그 스튜디오: 키워드 → 글 / 초안 → 블로그 글 + 사진 자동 배치 + 유튜브 임베드."""
 from __future__ import annotations
 
 import html
@@ -15,21 +12,33 @@ from .llm import ai_json
 
 IMG = re.compile(r"!\[[^\]]*\]\((https?://[^)\s]+)\)|<img[^>]+src=\"(https?://[^\"]+)\"")
 YT = re.compile(r"(?:v=|youtu\.be/|shorts/|embed/)([\w-]{11})")
+HTTP_URL = re.compile(r"^https?://", re.I)
 
 
 def parse_issue(body: str) -> dict:
-    m = re.search(r"```json\s*(\{.*?\})\s*```", body, re.S)
-    try:
-        cfg = json.loads(m.group(1)) if m else {}
-    except json.JSONDecodeError as e:
-        raise ValueError(f"Issue 본문의 json 블록 문법 오류({e.lineno}줄 {e.colno}칸) — 쉼표·따옴표를 확인하세요") from None
+    parsed = config.parse_issue_json(body) if "```json" in (body or "") else {}
+    if parsed is None:
+        cfg: dict = {}
+    elif isinstance(parsed, dict):
+        cfg = dict(parsed)
+    else:
+        raise ValueError("Issue 본문의 json 블록은 객체여야 합니다")
     draft = ""
-    dm = re.search(r"##\s*초안\s*\n(.*)", body, re.S)
+    dm = re.search(r"##\s*초안\s*\n(.*)", body or "", re.S)
     if dm:
         draft = IMG.sub("", dm.group(1)).strip()
-    images = [a or b for a, b in IMG.findall(body)]
-    if cfg.get("package"):                      # 📦 생산 패키지 대본 → 블로그 글 (영상 1편 = 글 1편)
-        sp = config.ROOT / cfg["package"] / "script.md"
+    images = [a or b for a, b in IMG.findall(body or "")]
+    pkg_rel = cfg.get("package")
+    if pkg_rel:
+        if not isinstance(pkg_rel, str):
+            raise ValueError("허용되지 않은 패키지 경로")
+        exports_root = config.EXPORTS_DIR.resolve()
+        candidate = (config.ROOT / pkg_rel).resolve()
+        if not candidate.is_relative_to(exports_root):
+            raise ValueError("허용되지 않은 패키지 경로")
+        sp = (candidate / "script.md").resolve()
+        if not sp.is_relative_to(exports_root):
+            raise ValueError("허용되지 않은 패키지 경로")
         if sp.exists():
             txt = sp.read_text(encoding="utf-8")
             txt = re.sub(r"^\(B롤:.*\)$|^>.*$|^#.*$", "", txt, flags=re.M)
@@ -63,12 +72,17 @@ def make_prompt(cfg: dict) -> str:
         task = f"키워드 '{cfg.get('keyword', '')}'로 검색하는 사람이 끝까지 읽고 저장하고 싶은 블로그 글을 써라. 핵심 키워드는 제목·첫 문단·소제목 1개에 자연스럽게."
         if cfg.get("draft"):
             task += f"\n[참고 메모]\n{cfg['draft'][:3000]}"
-    return PROMPT.format(task=task, style=STYLE, platforms=", ".join(cfg.get("platforms") or ["wordpress", "naver"]),
-                         length=cfg.get("length", 2500), tone=cfg.get("tone", "친근한 전문가"), n_img=len(cfg.get("images", [])))
+    return PROMPT.format(
+        task=task,
+        style=STYLE,
+        platforms=", ".join(cfg.get("platforms") or ["wordpress", "naver"]),
+        length=cfg.get("length", 2500),
+        tone=cfg.get("tone", "친근한 전문가"),
+        n_img=len(cfg.get("images", [])),
+    )
 
 
 def place_images(n_sections: int, images: list[str]) -> dict[int, list[str]]:
-    """사진을 섹션에 고르게 배치: 섹션 i 의 소제목 바로 아래. 남는 사진은 마지막 섹션 뒤."""
     out: dict[int, list[str]] = {}
     if not images or not n_sections:
         return {n_sections: list(images)} if images else {}
@@ -83,11 +97,14 @@ def youtube_block(url: str | None, channel_url: str | None) -> tuple[str, str]:
     if not m:
         return "", ""
     vid = m.group(1)
-    sub = f'<p><a href="{html.escape(channel_url)}?sub_confirmation=1" target="_blank" rel="noopener">▶ 유튜브 채널 구독하고 새 영상 받아보기</a></p>' if channel_url else ""
-    h = (f'<h2>영상으로 더 자세히 보기</h2>\n<div style="position:relative;padding-bottom:56.25%;height:0;overflow:hidden">'
-         f'<iframe src="https://www.youtube.com/embed/{vid}" title="YouTube video" style="position:absolute;top:0;left:0;width:100%;height:100%" '
-         f'frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe></div>\n{sub}')
-    t = f"\n■ 영상으로 더 자세히 보기\n(네이버 에디터에서 '동영상 → 유튜브 링크'로 넣으세요) https://www.youtube.com/watch?v={vid}\n" + (f"▶ 구독하기: {channel_url}?sub_confirmation=1\n" if channel_url else "")
+    safe_ch = channel_url.strip() if channel_url and HTTP_URL.match(channel_url.strip()) else ""
+    sub = f'<p><a href="{html.escape(safe_ch)}?sub_confirmation=1" target="_blank" rel="noopener">▶ 유튜브 채널 구독하고 새 영상 받아보기</a></p>' if safe_ch else ""
+    h = (
+        f'<h2>영상으로 더 자세히 보기</h2>\n<div style="position:relative;padding-bottom:56.25%;height:0;overflow:hidden">'
+        f'<iframe src="https://www.youtube.com/embed/{vid}" title="YouTube video" style="position:absolute;top:0;left:0;width:100%;height:100%" '
+        f'frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe></div>\n{sub}'
+    )
+    t = f"\n■ 영상으로 더 자세히 보기\n(네이버 에디터에서 '동영상 → 유튜브 링크'로 넣으세요) https://www.youtube.com/watch?v={vid}\n" + (f"▶ 구독하기: {safe_ch}?sub_confirmation=1\n" if safe_ch else "")
     return h, t
 
 
@@ -132,15 +149,17 @@ def render(post: dict, cfg: dict) -> tuple[str, str]:
 
 def review_md(post: dict, cfg: dict) -> str:
     fc = post.get("fact_checks") or []
-    return "\n".join([f"# 검수 체크리스트 — {post.get('title')}", "",
-                      "| # | 할 일 | 완료 |", "|---|---|---|",
-                      "| 1 | `[✍️ 직접 경험 한 줄]` 2곳을 내 경험으로 채우기 (안 채우면 발행 금지) | ☐ |",
-                      "| 2 | 아래 사실 확인 항목 출처 확인 또는 삭제 | ☐ |",
-                      "| 3 | 사진 위치·설명 확인 (네이버는 [사진 n] 자리에 직접 올리기) | ☐ |",
-                      "| 4 | 제목·대안 제목 중 선택, 태그 확인 | ☐ |",
-                      "| 5 | 같은 주제로 이번 주 이미 쓴 글이 없는지 (주 2~3편 원칙) | ☐ |", "",
-                      "## 사실 확인 필요", *([f"- {x}" for x in fc] or ["- 없음"]), "",
-                      f"> 생성 모드: {cfg.get('mode')} · 키워드: {cfg.get('keyword') or '-'} · 사진 {len(cfg.get('images', []))}장"])
+    return "\n".join([
+        f"# 검수 체크리스트 — {post.get('title')}", "",
+        "| # | 할 일 | 완료 |", "|---|---|---|",
+        "| 1 | `[✍️ 직접 경험 한 줄]` 2곳을 내 경험으로 채우기 (안 채우면 발행 금지) | ☐ |",
+        "| 2 | 아래 사실 확인 항목 출처 확인 또는 삭제 | ☐ |",
+        "| 3 | 사진 위치·설명 확인 (네이버는 [사진 n] 자리에 직접 올리기) | ☐ |",
+        "| 4 | 제목·대안 제목 중 선택, 태그 확인 | ☐ |",
+        "| 5 | 같은 주제로 이번 주 이미 쓴 글이 없는지 (주 2~3편 원칙) | ☐ |", "",
+        "## 사실 확인 필요", *([f"- {x}" for x in fc] or ["- 없음"]), "",
+        f"> 생성 모드: {cfg.get('mode')} · 키워드: {cfg.get('keyword') or '-'} · 사진 {len(cfg.get('images', []))}장",
+    ])
 
 
 def run(body: str, number: str, out_root: Path | None = None) -> Path:
@@ -149,7 +168,10 @@ def run(body: str, number: str, out_root: Path | None = None) -> Path:
     post.pop("_model", None)
     wp, nv = render(post, cfg)
     slug = re.sub(r"[^a-z0-9-]", "", (post.get("slug") or "post").lower())[:50] or "post"
-    d = (out_root or config.EXPORTS_DIR / "blog") / f"{date.today().isoformat()}_{slug}"
+    base = (out_root or config.EXPORTS_DIR / "blog").resolve()
+    d = (base / f"{date.today().isoformat()}_{slug}").resolve()
+    if not d.is_relative_to(base):
+        raise ValueError("허용되지 않은 출력 경로")
     d.mkdir(parents=True, exist_ok=True)
     (d / "wordpress.html").write_text(wp, encoding="utf-8")
     (d / "naver.txt").write_text(f"{post.get('title')}\n\n{nv}\n\n#{' #'.join(t.replace(' ', '') for t in post.get('tags', []))}\n", encoding="utf-8")

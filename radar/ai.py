@@ -1,8 +1,8 @@
-"""Phase 2 외부 AI·검색 연동 (키가 있을 때만 동작).
+"""외부 AI·검색 연동 (키가 있을 때만 동작).
 
-- Gemini (env GEMINI_API_KEY, 선택 GEMINI_MODEL): 후보 영상의 '내 채널 적합도 0~20' + 그룹 판정 → ai_teardown 캐시
-- Brave Search (env BRAVE_API_KEY): 후보 주제가 유튜브 밖 뉴스에서도 뜨는지 → 📣 이슈화 보강
-두 API 모두 호출마다 quota_log 에 기록하고, 하루 상한을 넘기지 않는다. 키는 로그·예외에 출력하지 않는다.
+- Gemini (GEMINI_API_KEY, gemini-2.5-flash, thinkingBudget=0): 적합도 0~20 + 그룹 판정 → ai_teardown 캐시
+- Brave Search (BRAVE_API_KEY): 지난 24시간 웹/뉴스 언급 수 → ai_teardown 병합 (기존 fit/model 보존)
+두 API 모두 호출마다 quota_log 에 기록하고 하루/월 상한을 넘기지 않는다.
 """
 from __future__ import annotations
 
@@ -16,49 +16,36 @@ from datetime import datetime, timezone
 
 from . import config
 
-GEMINI_DAILY_CAP = int(os.environ.get("RADAR_GEMINI_CAP", "60"))
-BRAVE_DAILY_CAP = int(os.environ.get("RADAR_BRAVE_CAP", "30"))
-BRAVE_MONTHLY_CAP = 950          # 기획서 §B: 월 950회 도달 시 자동 정지
+GEMINI_DAILY_CAP = int(os.environ.get("RADAR_GEMINI_CAP", str(config.SCORING["quota"]["gemini_daily_cap"])))
+BRAVE_DAILY_CAP = int(os.environ.get("RADAR_BRAVE_CAP", str(config.SCORING["quota"]["brave_daily_cap"])))
+BRAVE_MONTHLY_CAP = int(config.SCORING["quota"]["brave_monthly_cap"])
 
 
 def load_bibles() -> dict[str, str]:
-    out = {}
-    for line in (config.ROOT / "config" / "channel_bibles.yaml").read_text(encoding="utf-8").splitlines():
-        m = re.match(r'^\s*"([^"]+)"\s*:\s*"(.+)"\s*$', line)
-        if m:
-            out[m.group(1)] = m.group(2)
-    return out
+    return config.load_kv_yaml(config.BIBLES_PATH)
 
 
 def _log(con, date: str, endpoint: str) -> None:
-    con.execute("""INSERT INTO quota_log(date, job, endpoint, units, calls) VALUES (?, 'ai', ?, 0, 1)
-                   ON CONFLICT(date, job, endpoint) DO UPDATE SET calls=calls+1""", (date, endpoint))
+    con.execute(
+        """INSERT INTO quota_log(date, job, endpoint, units, calls) VALUES (?, 'ai', ?, 0, 1)
+           ON CONFLICT(date, job, endpoint) DO UPDATE SET calls=calls+1""",
+        (date, endpoint),
+    )
 
 
 def _calls(con, date_prefix: str, endpoint: str) -> int:
-    r = con.execute("SELECT COALESCE(SUM(calls),0) FROM quota_log WHERE date LIKE ? AND endpoint=?", (date_prefix + "%", endpoint)).fetchone()
+    r = con.execute(
+        "SELECT COALESCE(SUM(calls),0) FROM quota_log WHERE date LIKE ? AND endpoint=?",
+        (date_prefix + "%", endpoint),
+    ).fetchone()
     return int(r[0])
-
-
-def _post(url: str, body: dict, headers: dict | None = None, timeout: int = 60) -> dict:
-    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json", **(headers or {})})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read().decode())
-    except urllib.error.HTTPError as e:
-        try:
-            err = json.loads(e.read().decode())["error"]
-            msg = f"{err.get('status', '')} {err.get('message', '')[:300]}"
-        except Exception:  # noqa: BLE001
-            msg = ""
-        raise RuntimeError(f"HTTP {e.code} {msg}") from None      # URL(키 포함) 노출 금지
 
 
 def _get(url: str, headers: dict, timeout: int = 30) -> dict:
     req = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read().decode())
+            return json.loads(r.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"HTTP {e.code}") from None
 
@@ -80,39 +67,68 @@ JSON 만 출력: {{"group": "채널명 또는 null", "fit": 0~20 정수, "angle"
 
 def gemini_fit(con, today: str, videos: list[dict]) -> int:
     from .llm import available, gemini_json
+
     if not available():
         return 0
     model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
-    bibles = "\n".join(f"- {k}: {v}" for k, v in load_bibles().items())
+    bibles_map = load_bibles()
+    bibles = "\n".join(f"- {k}: {v}" for k, v in bibles_map.items())
     done = 0
     for v in videos:
         if _calls(con, today, "gemini") >= GEMINI_DAILY_CAP:
             break
-        if con.execute("SELECT 1 FROM ai_teardown WHERE video_id=?", (v["video_id"],)).fetchone():
-            continue                      # 같은 영상 재분석 금지 (캐시)
-        prompt = FIT_PROMPT.format(bibles=bibles, title=v["title"], channel=v.get("channel_title") or "",
-                                   tags=", ".join(json.loads(v.get("tags") or "[]")[:10]), dur=v.get("duration_s") or 0,
-                                   fmt="쇼츠" if v.get("is_short") else "롱폼")
+        existing_row = con.execute("SELECT model, json FROM ai_teardown WHERE video_id=?", (v["video_id"],)).fetchone()
+        existing_data: dict = {}
+        if existing_row:
+            try:
+                existing_data = json.loads(existing_row[1] or "{}")
+            except json.JSONDecodeError:
+                existing_data = {}
+            if isinstance(existing_data, dict) and existing_data.get("fit") is not None:
+                continue  # Gemini 적합도가 이미 채점됨 → 캐시 재사용 (Brave만 있는 행은 채점 진행)
         try:
-            d = gemini_json(prompt, temperature=0.2)
-            _log(con, today, "gemini")          # 성공한 호출만 하루 상한에 계산
+            tags_list = json.loads(v.get("tags") or "[]")
+            if not isinstance(tags_list, list):
+                tags_list = []
+        except (TypeError, json.JSONDecodeError):
+            tags_list = []
+        prompt = FIT_PROMPT.format(
+            bibles=bibles,
+            title=v["title"],
+            channel=v.get("channel_title") or "",
+            tags=", ".join(str(x) for x in tags_list[:10]),
+            dur=v.get("duration_s") or 0,
+            fmt="쇼츠" if v.get("is_short") else "롱폼",
+        )
+        try:
+            d = gemini_json(prompt, temperature=0.2, thinking_budget=0)
+            _log(con, today, "gemini")
             d["fit"] = max(0, min(20, int(d.get("fit", 0))))
-            if d.get("group") not in load_bibles():
+            if d.get("group") not in bibles_map:
                 d["group"] = None
         except Exception as e:  # noqa: BLE001
             print(f"  gemini 실패 {v['video_id']}: {e}")
-            if "HTTP 4" in str(e):     # 인증·결제·쿼터 오류는 반복해도 같음 → 즉시 중단
+            msg = str(e)
+            if "HTTP 4" in msg or "circuit open" in msg:
                 break
             continue
-        con.execute("INSERT OR REPLACE INTO ai_teardown(video_id, model, created_at, json) VALUES (?,?,?,?)",
-                    (v["video_id"], model, datetime.now(timezone.utc).isoformat(timespec="seconds"), json.dumps(d, ensure_ascii=False)))
+        merged = {**(existing_data if isinstance(existing_data, dict) else {}), **d}
+        con.execute(
+            "INSERT OR REPLACE INTO ai_teardown(video_id, model, created_at, json) VALUES (?,?,?,?)",
+            (
+                v["video_id"],
+                model,
+                datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                json.dumps(merged, ensure_ascii=False),
+            ),
+        )
         done += 1
     con.commit()
     return done
 
 
 def brave_buzz(con, today: str, queries: list[tuple[str, str]]) -> dict[str, int]:
-    """queries: [(video_id, 검색어)] → {video_id: 지난 24시간 웹/뉴스 결과 수}. 결과는 ai_teardown 에 병합."""
+    """queries: [(video_id, 검색어)] → {video_id: 지난 24시간 웹/뉴스 결과 수}. 기존 fit·model 보존하며 병합."""
     key = os.environ.get("BRAVE_API_KEY", "").strip()
     out: dict[str, int] = {}
     if not key:
@@ -123,18 +139,34 @@ def brave_buzz(con, today: str, queries: list[tuple[str, str]]) -> dict[str, int
             break
         _log(con, today, "brave")
         try:
-            r = _get("https://api.search.brave.com/res/v1/web/search?" + urllib.parse.urlencode({"q": q, "freshness": "pd", "count": 20, "country": "KR"}),
-                     {"Accept": "application/json", "X-Subscription-Token": key})
+            r = _get(
+                "https://api.search.brave.com/res/v1/web/search?"
+                + urllib.parse.urlencode({"q": q, "freshness": "pd", "count": 20, "country": "KR"}),
+                {"Accept": "application/json", "X-Subscription-Token": key},
+            )
         except Exception as e:  # noqa: BLE001
             print(f"  brave 실패: {e}")
             continue
         n = len((r.get("web") or {}).get("results", [])) + len((r.get("news") or {}).get("results", []))
         out[vid] = n
-        row = con.execute("SELECT json FROM ai_teardown WHERE video_id=?", (vid,)).fetchone()
-        d = json.loads(row[0]) if row else {}
+        row = con.execute("SELECT model, json FROM ai_teardown WHERE video_id=?", (vid,)).fetchone()
+        existing_model = row[0] if row and row[0] else "brave"
+        try:
+            d = json.loads(row[1]) if row and row[1] else {}
+            if not isinstance(d, dict):
+                d = {}
+        except json.JSONDecodeError:
+            d = {}
         d["buzz_24h"] = n
-        con.execute("INSERT OR REPLACE INTO ai_teardown(video_id, model, created_at, json) VALUES (?,?,?,?)",
-                    (vid, "brave", datetime.now(timezone.utc).isoformat(timespec="seconds"), json.dumps(d, ensure_ascii=False)))
+        con.execute(
+            "INSERT OR REPLACE INTO ai_teardown(video_id, model, created_at, json) VALUES (?,?,?,?)",
+            (
+                vid,
+                existing_model,
+                datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                json.dumps(d, ensure_ascii=False),
+            ),
+        )
     con.commit()
     return out
 

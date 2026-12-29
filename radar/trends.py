@@ -1,4 +1,4 @@
-"""M1-5 주제 트렌드: 인기 차트 제목·태그의 키워드 빈도와 주간 변화."""
+"""주제 트렌드: 국내 인기 차트(해외 차트 격리) 제목·태그의 키워드 빈도와 주간 변화."""
 from __future__ import annotations
 
 import json
@@ -27,13 +27,17 @@ def compute(con, today: str, top: int = 20) -> dict:
     prev_from, prev_to = (t - timedelta(days=13)).isoformat(), (t - timedelta(days=7)).isoformat()
 
     def window(a: str, b: str) -> tuple[Counter, dict]:
-        rows = con.execute("""SELECT DISTINCT c.video_id, v.title, v.tags FROM chart_daily c JOIN videos v USING(video_id)
-                              WHERE c.date BETWEEN ? AND ?""", (a, b)).fetchall()
+        rows = con.execute(
+            """SELECT DISTINCT c.video_id, v.title, v.tags
+               FROM chart_daily c JOIN videos v USING(video_id)
+               WHERE c.date BETWEEN ? AND ? AND c.category_id NOT LIKE '%:%'""",
+            (a, b),
+        ).fetchall()
         cnt, ex = Counter(), {}
         for vid, title, tags in rows:
             try:
                 tag_list = json.loads(tags or "[]")
-            except ValueError:
+            except (TypeError, ValueError):
                 tag_list = []
             for k in tokens(title, tag_list if isinstance(tag_list, list) else []):
                 cnt[k] += 1
@@ -48,9 +52,15 @@ def compute(con, today: str, top: int = 20) -> dict:
         if n < 3:
             continue
         p = prev.get(k, 0)
-        items.append({"kw": k, "n": n, "prev": p if has_prev else None,
-                      "growth": round((n + 1) / (p + 1), 2) if has_prev else None, "examples": ex[k][:3]})
+        items.append({
+            "kw": k, "n": n, "prev": p if has_prev else None,
+            "growth": round((n + 1) / (p + 1), 2) if has_prev else None,
+            "examples": ex[k][:3],
+        })
     rising = sorted([i for i in items if i["growth"]], key=lambda i: (i["growth"], i["n"]), reverse=True)[:top] if has_prev else []
     frequent = sorted(items, key=lambda i: i["n"], reverse=True)[:top]
-    return {"date": today, "window": [cur_from, today], "has_prev": has_prev, "rising": rising, "frequent": frequent,
-            "formula": "최근 7일 인기 차트 영상 제목·태그에 등장한 영상 수(키워드별, 3편 이상). 급부상 = (이번 주+1)÷(지난주+1). 지난주 데이터가 쌓이기 전에는 빈도만 표시"}
+    return {
+        "date": today, "window": [cur_from, today], "has_prev": has_prev,
+        "rising": rising, "frequent": frequent,
+        "formula": "최근 7일 국내 인기 차트 영상 제목·태그에 등장한 영상 수(키워드별, 3편 이상). 급부상 = (이번 주+1)÷(지난주+1).",
+    }
