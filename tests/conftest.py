@@ -21,7 +21,8 @@ def con():
 
 @pytest.fixture
 def tmp_env(tmp_path, monkeypatch):
-    from radar import config
+    from radar import config, llm
+    llm.reset_circuit()
     monkeypatch.setattr(config, "WEB_DATA_DIR", tmp_path / "web")
     monkeypatch.setattr(config, "EXPORTS_DIR", tmp_path / "exports")
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "radar.db")

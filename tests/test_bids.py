@@ -17,7 +17,6 @@ def test_score_and_build():
 def test_bids_run_and_proposal_from_queue(tmp_env, monkeypatch):
     monkeypatch.delenv("DATA_GO_KR_KEY", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.delenv("GCP_SA_KEY", raising=False)
     assert cli.main(["bids", "--date", "2026-11-05"]) == 0
     d = json.loads((config.WEB_DATA_DIR / "bids.json").read_text(encoding="utf-8"))
     assert d["mode"] == "fixture" and d["count"] == 4
