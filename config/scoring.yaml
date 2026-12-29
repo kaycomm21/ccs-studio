@@ -1,0 +1,211 @@
+# CCS Studio 중앙 설정 파일 (단일 정본)
+# radar/config.py 가 외부 라이브러리 없이 파싱한다.
+
+repo: "kaycomm21/ccs-studio"
+
+quota:
+  budget: 8000
+  search_daily_cap: 20
+  universe_cap: 2000
+  chart_pages: 4
+  recent_per_channel: 30
+  gemini_daily_cap: 60
+  brave_daily_cap: 30
+  brave_monthly_cap: 950
+
+retention:
+  snapshot_days: 365
+  video_snapshot_days: 14
+  chart_days: 30
+  stale_days: 30
+  card_archive_days: 7
+  card_state_keep_days: 60
+
+scoring:
+  long_min_s: 480
+  min_views: 10000
+  min_median: 1000
+  fire_mult: 3.0
+  money_mult: 2.0
+  money_rpm_hi: 5000
+  money_max_age_days: 30
+  issue_views_pct: 0.95
+  issue_comments_growth: 0.10
+  burst_max: 25
+  burst_log_scale: 20
+  burst_rank_top10: 25
+  burst_rank_top50: 20
+  burst_rank_other: 12
+  burst_v24_pct_threshold: 0.90
+  burst_v24_bonus: 5
+  money_max: 20
+  money_rpm_base: 6000
+  money_short_fit: 0.25
+  money_mid_fit: 0.60
+  money_long_fit: 1.00
+  replicable_base: 8
+  replicable_faceless_bonus: 5
+  replicable_face_penalty: 6
+  replicable_cat_penalty: 3
+  replicable_max: 15
+  life_evergreen: 10
+  life_issue_fresh: 7
+  life_issue_fresh_days: 2
+  life_issue_stale: 3
+  life_default: 6
+  policy_max: 10
+  policy_risk_penalty: 5
+  policy_politics_penalty: 4
+  small_channel_subs: 100000
+  small_channel_bonus: 5
+  low_fit_threshold: 5
+  surge_multiple_cap: 100
+  surge_limit: 300
+  surge_max_age_days: 14
+  queue_per_channel_cap: 2
+  queue_rest_cap: 27
+  queue_archived_cap: 50
+  alert_mult: 10
+  alert_max_age_days: 3
+  brave_issue_buzz_min: 10
+  localize_top: 12
+
+shorts:
+  hard_max_s: 60
+  extended_max_s: 180
+  keywords:
+    - "#short"
+    - "shorts"
+    - "쇼츠"
+    - "#reels"
+    - "#tiktok"
+    - "#fyp"
+    - "#viral"
+    - "세로영상"
+
+news_filter:
+  categories: ["25"]
+  channel_patterns:
+    - "JTBC"
+    - "YTN"
+    - "KBS"
+    - "SBS"
+    - "MBC"
+    - "MBN"
+    - "TV조선"
+    - "채널A"
+    - "연합뉴스"
+    - "TJB"
+    - "KNN"
+    - "뉴스"
+    - "NEWS"
+
+calibration:
+  min_pos: 20
+  min_neg: 20
+  clamp_min: 0.85
+  clamp_max: 1.15
+  target_surging: 300
+  drop_rate_threshold: 0.10
+  drop_min_cards: 10
+
+grade_weights:
+  growth: 30
+  efficiency: 25
+  engagement: 20
+  consistency: 15
+  outlier_freq: 10
+
+keywords:
+  finance:
+    - "금리"
+    - "주식"
+    - "부동산"
+    - "재테크"
+    - "투자"
+    - "경제"
+    - "연금"
+    - "세금"
+    - "코인"
+    - "ETF"
+    - "대출"
+    - "환율"
+    - "배당"
+    - "stock"
+    - "invest"
+    - "money"
+  health:
+    - "건강"
+    - "질병"
+    - "혈압"
+    - "당뇨"
+    - "다이어트"
+    - "영양"
+    - "치매"
+    - "health"
+  reuse:
+    - "하이라이트"
+    - "명장면"
+    - "직캠"
+    - "full ver"
+    - "풀영상"
+    - "reaction"
+    - "리액션"
+    - "반응 모음"
+    - "몰래카메라 모음"
+    - "모음집"
+    - "클립 모음"
+  risk:
+    - "무조건"
+    - "100%"
+    - "반드시 오른다"
+    - "폭등 확정"
+    - "완치"
+    - "사기꾼"
+    - "범죄자"
+    - "탄핵"
+    - "구속"
+  politics:
+    - "정치"
+    - "대통령"
+    - "국회"
+    - "여당"
+    - "야당"
+    - "판결"
+    - "검찰"
+    - "민주당"
+    - "국민의힘"
+  face:
+    - "브이로그"
+    - "vlog"
+    - "먹방"
+    - "인터뷰"
+    - "직접 해봤"
+    - "리뷰"
+    - "언박싱"
+    - "현장"
+    - "몰카"
+    - "챌린지"
+  faceless:
+    - "playlist"
+    - "플레이리스트"
+    - "bgm"
+    - "오디오북"
+    - "명언"
+    - "몰아보기"
+    - "역사"
+    - "정리"
+    - "요약"
+    - "이유"
+    - "lofi"
+    - "모음"
+  group_rules:
+    "경제적자유구역": ["금리", "주식", "부동산", "재테크", "투자", "경제", "연금", "세금", "코인", "ETF", "대출", "환율", "배당", "stock", "invest", "money"]
+    "히스토리X": ["역사", "조선", "고려", "전쟁", "제국", "왕조", "history", "empire"]
+    "지혜의숲": ["인생", "지혜", "명언", "노후", "조언", "철학", "스님", "마음"]
+    "음악플레이리스트": ["playlist", "플레이리스트", "lofi", "bgm", "music for"]
+    "레트로TV": ["추억", "레트로", "90년대", "80년대", "city pop", "시티팝", "응답하라"]
+    "국뽕두그릇": ["해외반응", "외국인 반응", "일본반응", "외국반응"]
+    "부자아이": ["용돈", "경제교육", "아이 경제", "자녀 교육"]
+    "웃GO": ["콩트", "코미디", "웃긴"]
+    "REDPANG": ["nursery", "kids song", "동요", "유아"]
